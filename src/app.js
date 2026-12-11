@@ -12,6 +12,7 @@ const pageTitles = Object.fromEntries(navItems.map(([key, label]) => [key, label
 let currentView = "dashboard";
 let recordFilter = "all";
 let searchText = "";
+let composingRecordSearch = false;
 let editingTransaction = null;
 let state = service.getState();
 
@@ -149,7 +150,8 @@ function renderBudgets() {
   const t = totals();
   const rows = state.categories.map((category) => {
     const spent = spentIn(category.id); const left = Number(category.budget) - spent; const pct = Math.round(spent / Math.max(category.budget, 1) * 100); const over = left < 0;
-    return `<article class="budget-manage-card"><div class="budget-manage-top">${categoryIcon(category)}<div><b>${esc(category.name)}</b><small>${over ? `已超出 ${money(Math.abs(left))}` : `剩餘 ${money(left)}`}</small></div><span class="budget-percentage ${over ? "over" : ""}">${pct}%</span></div><div class="progress-track large"><span class="progress-fill fill-${esc(category.color)} ${over ? "over-fill" : ""}" style="width:${Math.min(100, pct)}%"></span></div><div class="budget-manage-bottom"><span>已使用 <b>${money(spent)}</b></span><form data-form="budget" class="inline-budget-form"><label>每月上限 <input name="amount" type="number" min="0" step="100" value="${Number(category.budget)}" required /></label><input type="hidden" name="categoryId" value="${esc(category.id)}" /><button class="text-button" type="submit">儲存</button></form></div></article>`;
+    const deleteButton = category.id.startsWith("cat-") ? `<button class="text-button category-delete-button" data-action="delete-category" data-id="${esc(category.id)}" aria-label="刪除自訂類別：${esc(category.name)}">${icon("close")}刪除</button>` : "";
+    return `<article class="budget-manage-card"><div class="budget-manage-top">${categoryIcon(category)}<div><b>${esc(category.name)}</b><small>${over ? `已超出 ${money(Math.abs(left))}` : `剩餘 ${money(left)}`}</small></div>${deleteButton}<span class="budget-percentage ${over ? "over" : ""}">${pct}%</span></div><div class="progress-track large"><span class="progress-fill fill-${esc(category.color)} ${over ? "over-fill" : ""}" style="width:${Math.min(100, pct)}%"></span></div><div class="budget-manage-bottom"><span>已使用 <b>${money(spent)}</b></span><form data-form="budget" class="inline-budget-form"><label>每月上限 <input name="amount" type="number" min="0" step="100" value="${Number(category.budget)}" required /></label><input type="hidden" name="categoryId" value="${esc(category.id)}" /><button class="text-button" type="submit">儲存</button></form></div></article>`;
   }).join("");
   const pendingIncome = state.transactions.filter((item) => item.type === "income" && item.date.startsWith(monthKey())).length;
   const pendingAllocations = state.suggestions.filter((item) => item.type === "income-allocation" && item.status === "pending");
@@ -339,6 +341,29 @@ root.addEventListener("click", (event) => {
     const item = state.transactions.find((row) => row.id === id); if (!item) return;
     modal(`<div class="confirm-copy"><p>確定刪除「${esc(item.title)}」這筆記錄嗎？刪除後預算與摘要會重新計算。</p><div class="modal-actions"><button class="button button-outline" data-action="close-modal">保留記錄</button><button class="button button-danger" data-action="confirm-delete-transaction" data-id="${esc(id)}">刪除記錄</button></div></div>`, "刪除收支記錄");
   } else if (action === "confirm-delete-transaction") { service.deleteTransaction(id); closeModal(); showToast("收支記錄已刪除"); }
+  else if (action === "delete-category") {
+    const category = state.categories.find((item) => item.id === id);
+    if (!category || !id.startsWith("cat-")) return;
+    const usage = service.getCategoryUsage(id);
+    const references = [
+      usage.transactions ? `${usage.transactions} 筆收支` : "",
+      usage.fixedExpenses ? `${usage.fixedExpenses} 項固定支出` : "",
+      usage.goals ? `${usage.goals} 個儲蓄目標` : "",
+    ].filter(Boolean);
+    if (references.length) {
+      modal(`<div class="confirm-copy"><p>「${esc(category.name)}」仍被${references.join("、")}使用。請先修改或移除相關資料，再刪除這個類別。</p><div class="modal-actions"><button class="button button-outline" data-action="close-modal">知道了</button></div></div>`, "目前無法刪除類別");
+    } else {
+      modal(`<div class="confirm-copy"><p>確定刪除自訂類別「${esc(category.name)}」嗎？刪除後會從預算清單及類別選單移除。</p><div class="modal-actions"><button class="button button-outline" data-action="close-modal">取消</button><button class="button button-danger" data-action="confirm-delete-category" data-id="${esc(id)}">刪除類別</button></div></div>`, "刪除自訂預算類別");
+    }
+  }
+  else if (action === "confirm-delete-category") {
+    const result = service.deleteCategory(id);
+    closeModal();
+    if (result.deleted) showToast("自訂類別已刪除");
+    else if (result.reason === "in-use") showToast("此類別仍有關聯資料，請先處理後再刪除");
+    else if (result.reason === "built-in") showToast("內建類別不能刪除");
+    else showToast("找不到這個類別，請重新整理頁面");
+  }
   else if (action === "close-modal") {
     if (target.classList.contains("modal-backdrop")) {
       if (event.target === target) closeModal();
@@ -417,8 +442,31 @@ document.addEventListener("submit", (event) => {
   event.preventDefault(); handleFormSubmit(form);
 }, true);
 
+function updateRecordSearch(input) {
+  const value = input.value;
+  if (value === searchText) return;
+  searchText = value;
+  const selectionStart = input.selectionStart;
+  const selectionEnd = input.selectionEnd;
+  renderPage();
+  const next = document.querySelector("#record-search");
+  next?.focus();
+  if (selectionStart !== null && selectionEnd !== null) next?.setSelectionRange(selectionStart, selectionEnd);
+}
+
+root.addEventListener("compositionstart", (event) => {
+  if (event.target.id === "record-search") composingRecordSearch = true;
+});
+
+root.addEventListener("compositionend", (event) => {
+  if (event.target.id !== "record-search") return;
+  composingRecordSearch = false;
+  updateRecordSearch(event.target);
+});
+
 root.addEventListener("input", (event) => {
-  if (event.target.id === "record-search") { searchText = event.target.value; const cursor = event.target.selectionStart; renderPage(); const next = document.querySelector("#record-search"); next?.focus(); next?.setSelectionRange(cursor, cursor); }
+  if (event.target.id !== "record-search" || composingRecordSearch || event.isComposing) return;
+  updateRecordSearch(event.target);
 });
 
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeModal(); });

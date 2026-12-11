@@ -58,6 +58,23 @@ export const financeService = {
     const category = { ...data, id: makeId("cat") };
     state.categories.push(category); persist(); return category;
   },
+  getCategoryUsage(categoryId) {
+    return {
+      transactions: state.transactions.filter((item) => item.categoryId === categoryId).length,
+      fixedExpenses: state.fixedExpenses.filter((item) => item.categoryId === categoryId).length,
+      goals: state.goals.filter((item) => item.categoryId === categoryId).length,
+    };
+  },
+  deleteCategory(categoryId) {
+    if (initialState.categories.some((item) => item.id === categoryId)) return { deleted: false, reason: "built-in" };
+    const index = state.categories.findIndex((item) => item.id === categoryId);
+    if (index < 0) return { deleted: false, reason: "missing" };
+    const usage = this.getCategoryUsage(categoryId);
+    if (usage.transactions || usage.fixedExpenses || usage.goals) return { deleted: false, reason: "in-use", usage };
+    state.categories.splice(index, 1);
+    persist();
+    return { deleted: true };
+  },
   addGoal(data) {
     const goal = { ...data, id: makeId("goal"), saved: Number(data.saved || 0) };
     state.goals.push(goal); persist(); return goal;
